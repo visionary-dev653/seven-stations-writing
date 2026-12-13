@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+# qizhan — portable writing workflow CLI. Python 3.8+, standard library only.
+
+import argparse
+import csv
+import datetime
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKS = ROOT / 'works'
+TEMPLATES = ROOT / '_templates'
+LOG = ROOT / '_log.csv'
+
+STATIONS = [
+    ('0', '选题池', None, None),
+    ('1', '立项', 'brief.md', '01-brief.md'),
+    ('2', '取材', 'evidence.md', '02-evidence.md'),
+    ('3', '结构', 'outline.md', '03-outline.md'),
+    ('4', '初稿', 'draft-v1.md', '04-draft.md'),
+    ('5', '改稿', 'revision-log.md', '05-revision.md'),
+    ('6', '包装发布', 'publish.md', '06-publish.md'),
+    ('7', '复盘归档', 'retro.md', '07-retro.md'),
+]
+
+KINDS = {
+    'brief.md': 'brief',
+    'evidence.md': 'evidence',
+    'outline.md': 'outline',
+    'draft-v1.md': 'draft',
+    'revision-log.md': 'revision',
+    'publish.md': 'publish',
+    'retro.md': 'retro',
+}
+
+
+def die(msg, code=1):
+    print(msg, file=sys.stderr, flush=True)
+    raise SystemExit(code)
+
+
+def slugify(raw):
+    s = raw.strip().lower()
+    out = []
+    for ch in s:
+        if ch.isalnum() or ch in '-_':
+            out.append(ch)
+        else:
+            out.append('-')
+    s = ''.join(out)
+    while '--' in s:
+        s = s.replace('--', '-')
+    return s.strip('-') or 'untitled'
+
+
+def read(path):
+    try:
+        return path.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return ''
+
+
+def has_todo(text):
+    return 'TODO' in text
+
+
+def find_work(slug):
+    if not WORKS.exists():
+        die('还没有 works/ 目录。先跑：python3 bin/qizhan new <slug>')
+    key = slugify(slug)
+    exact = WORKS / key
+    if exact.is_dir():
+        return exact
+    folders = [p for p in WORKS.iterdir() if p.is_dir() and not p.name.startswith('.')]
+    matches = [p for p in folders if p.name == key or p.name.endswith('-' + key)]
+    if not matches:
+        names = ', '.join(sorted(p.name for p in folders)) or '（空）'
+        die('找不到作品：' + key + '\n可用：' + names)
+    if len(matches) > 1:
+        die('匹配到多个，请写完整目录名：\n' + '\n'.join(str(p) for p in matches))
+    return matches[0]
+
+
+def station_of(folder):
+    current = STATIONS[0]
+    for st in STATIONS[1:]:
+        artifact = folder / st[2]
+        if artifact.exists() and artifact.stat().st_size > 80:
+            current = st
+    return current
+
+
+def check_artifact(path, kind):
+    if not path.exists():
+        return [('文件存在', False)]
+    text = read(path)
+    checks = [
+        ('文件存在', True),
+        ('没有 TODO 占位', not has_todo(text)),
+        ('没有 {{ 占位', '{{' not in text),
+    ]
+    if kind == 'brief':
+        checks += [
+            ('至少 150 字', len(text) >= 150),
+            ('有一句话反差', '反差' in text),
+            ('有可核查事实', '事实' in text),
+            ('有来源', '来源' in text),
+        ]
+    elif kind == 'evidence':
+        checks += [
+            ('证据卡至少 5 张', text.count('### 证据') >= 5),
+            ('有反方证据', '反方' in text),
+            ('有来路', '来源' in text),
+        ]
+    elif kind == 'outline':
+        checks += [
+            ('有三个转折', '转折' in text),
+            ('有一寸', '一寸' in text),
+            ('有最后一句', '最后一句' in text),
+        ]
+    elif kind == 'draft':
+        checks += [
+            ('至少 1000 字', len(text) >= 1000),
+            ('有开头', '开头' in text),
+        ]
+    elif kind == 'revision':
+        checks += [
+            ('有改稿记录', '改稿记录' in text),
+            ('有冷读', '冷读' in text),
+            ('draft-v2 存在', (path.parent / 'draft-v2.md').exists()),
+        ]
+    elif kind == 'publish':
+        checks += [
+            ('有发布七问', '七问' in text),
+            ('有标题候选', '标题' in text),
+        ]
+    elif kind == 'retro':
+        checks += [
+            ('有一句归因', '归因' in text),
+            ('有实际数据', '实际' in text),
+        ]
+    return checks
+
+
+def cmd_new(args):
+    slug = slugify(args.slug)
+    date = datetime.date.today().isoformat()
+    folder = WORKS / (date + '-' + slug)
+    if folder.exists():
+        die('已存在：' + str(folder))
+    folder.mkdir(parents=True)
+    src = TEMPLATES / '01-brief.md'
+    if not src.exists():
+        die('模板缺失：' + str(src))
+    text = src.read_text(encoding='utf-8')
+    text = text.replace('{{DATE}}', date).replace('{{SLUG}}', slug).replace('{{TITLE}}', args.title or args.slug)
+    (folder / 'brief.md').write_text(text, encoding='utf-8')
+    print('建好：' + str(folder))
+    print('下一步：填 brief.md，删掉 TODO 行；然后 python3 bin/qizhan check ' + slug)
+
+
+def cmd_next(args):
+    folder = find_work(args.slug)
+    cur = station_of(folder)
+    if cur[2] and has_todo(read(folder / cur[2])):
+        if not args.force:
+            die('当前站 ' + cur[0] + ' ' + cur[1] + ' 还有 TODO；先填完、删掉 TODO，再 next。确实要跳过加 --force。')
+        print('注意：当前站 ' + cur[0] + ' ' + cur[1] + ' 还有 TODO；--force 跳过。')
+    revision = folder / 'revision-log.md'
+    if not revision.exists() and (folder / 'draft-v1.md').exists() and not (folder / 'draft-v2.md').exists():
+        shutil.copyfile(folder / 'draft-v1.md', folder / 'draft-v2.md')
+        print('已复制 draft-v1.md → draft-v2.md')
+    for st in STATIONS[1:]:
+        artifact = folder / st[2]
+        if artifact.exists():
+            continue
+        src = TEMPLATES / st[3]
+        if not src.exists():
+            die('模板缺失：' + str(src))
+        text = src.read_text(encoding='utf-8')
+        text = text.replace('{{DATE}}', datetime.date.today().isoformat()).replace('{{SLUG}}', folder.name).replace('{{TITLE}}', folder.name)
+        artifact.write_text(text, encoding='utf-8')
+        print('创建：' + str(artifact))
+        print('填完、删掉 TODO 行，再过闸门：' + st[0] + ' ' + st[1])
+        return
+    print('七站都建好了。下一步：复盘，更新 _log.csv。')
+
+
+def cmd_status(args):
+    if args.slug:
+        folder = find_work(args.slug)
+        st = station_of(folder)
+        print(folder.name)
+        print('当前站：' + st[0] + ' ' + st[1])
+        print('文件：')
+        for s in STATIONS[1:]:
+            p = folder / s[2]
+            mark = '✓' if p.exists() else '·'
+            print('  ' + mark + ' ' + s[2])
+        return
+    if not WORKS.exists():
+        print('还没有 works/ 目录。先跑：python3 bin/qizhan new <slug>')
+        return
+    folders = sorted([p for p in WORKS.iterdir() if p.is_dir() and not p.name.startswith('.')])
+    if not folders:
+        print('还没有作品。先跑：python3 bin/qizhan new <slug>')
+        return
+    print('作品 | 当前站 | 待填')
+    for folder in folders:
+        st = station_of(folder)
+        if st[2] is None:
+            gate = '空'
+        elif has_todo(read(folder / st[2])):
+            gate = '待填'
+        else:
+            gate = '过'
+        print(folder.name + ' | ' + st[0] + ' ' + st[1] + ' | ' + gate)
+
+
+def cmd_check(args):
+    folder = find_work(args.slug)
+    st = station_of(folder)
+    print('作品：' + folder.name)
+    print('当前站：' + st[0] + ' ' + st[1])
+    print('')
+    all_ok = True
+    current_num = int(st[0])
+    for s in STATIONS[1:]:
+        path = folder / s[2]
+        print('闸门 ' + s[0] + ' ' + s[1] + '（' + s[2] + '）')
+        if not path.exists():
+            print('  · 未创建')
+            if int(s[0]) < current_num:
+                all_ok = False
+            print('')
+            continue
+        checks = check_artifact(path, KINDS[s[2]])
+        for label, ok in checks:
+            print('  ' + ('✓' if ok else '✗') + ' ' + label)
+            if not ok:
+                all_ok = False
+        print('')
+    print('当前闸门：' + ('通过' if all_ok else '未通过'))
+    if not all_ok:
+        print('先补完当前站，再过闸门；不要带着问题上下一站。')
+    if not all_ok and not args.soft:
+        raise SystemExit(1)
+
+
+def cmd_log(args):
+    if not LOG.exists():
+        print('还没有 _log.csv')
+        return
+    with LOG.open(encoding='utf-8') as f:
+        rows = list(csv.reader(f))
+    rows = [row for row in rows if any(cell.strip() for cell in row)]
+    if not rows:
+        print('_log.csv 是空的')
+        return
+    for row in rows[-11:]:
+        print(' | '.join(row))
+    print('')
+    print('共 ' + str(max(0, len(rows) - 1)) + ' 条记录')
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='qizhan', description='Portable writing workflow CLI.')
+    sub = parser.add_subparsers(dest='cmd')
+    p_new = sub.add_parser('new', help='开一篇')
+    p_new.add_argument('slug')
+    p_new.add_argument('--title', default='')
+    p_next = sub.add_parser('next', help='创建下一站的模板')
+    p_next.add_argument('slug')
+    p_next.add_argument('--force', action='store_true')
+    p_status = sub.add_parser('status', help='看状态')
+    p_status.add_argument('slug', nargs='?')
+    p_check = sub.add_parser('check', help='查闸门')
+    p_check.add_argument('slug')
+    p_check.add_argument('--strict', action='store_true', help='兼容旧用法；未通过时返回 1（现在默认如此）')
+    p_check.add_argument('--soft', action='store_true', help='未通过也返回 0，只看输出')
+    sub.add_parser('log', help='看生产记录')
+    sub.add_parser('version', help='版本')
+    args = parser.parse_args()
+    if args.cmd == 'new':
+        cmd_new(args)
+    elif args.cmd == 'next':
+        cmd_next(args)
+    elif args.cmd == 'status':
+        cmd_status(args)
+    elif args.cmd == 'check':
+        cmd_check(args)
+    elif args.cmd == 'log':
+        cmd_log(args)
+    elif args.cmd == 'version':
+        print('七站成稿 v1.0.0')
+    else:
+        parser.print_help()
+
+
+if __name__ == '__main__':
+    main()

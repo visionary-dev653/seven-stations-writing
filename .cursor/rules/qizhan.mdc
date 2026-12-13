@@ -1,0 +1,13 @@
+---
+description: 七站成稿 / Seven Stations 写作规则
+globs: ["**/*"]
+alwaysApply: true
+---
+
+先读 WORKFLOW.md 和 standards/card.md。
+
+- 作者写 draft-v1；你不代写。
+- 用 python3 bin/qizhan new/next/check/status 管状态。
+- 取材、结构选项、L1/L2 检查、对抗审稿、标题候选、数据诊断可以做。
+- 不发布、不删除作品目录。
+- 开源版只有一页卡；没有全文标准。

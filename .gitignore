@@ -1,0 +1,9 @@
+works/*
+!works/.gitkeep
+_swipe/*
+!_swipe/README.md
+__pycache__/
+*.pyc
+.DS_Store
+dist/
+.venv/

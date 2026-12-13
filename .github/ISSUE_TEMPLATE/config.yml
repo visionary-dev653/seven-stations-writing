@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 先看常见问题
+    url: https://github.com/visionary-dev653/seven-stations-writing/blob/main/docs/FAQ.md
+    about: 安装、命令、模板问题，先看 FAQ 和 TROUBLESHOOTING。
